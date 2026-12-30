@@ -5,6 +5,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.*
@@ -36,6 +37,7 @@ class MainActivity : Activity() {
     private var callText: TextView? = null
     private var routeText: TextView? = null
     private var roleText: TextView? = null
+    private var alertStatus: TextView? = null
     private var defaultPhoneButton: Button? = null
     private var remoteStateText: TextView? = null
     private var armButton: Button? = null
@@ -108,6 +110,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::pages.isInitialized) refresh()
+        refreshAlertStatus()
     }
 
     override fun onBackPressed() {
@@ -150,6 +153,7 @@ class MainActivity : Activity() {
         callText = null
         routeText = null
         roleText = null
+        alertStatus = null
         defaultPhoneButton = null
         remoteStateText = null
         armButton = null
@@ -174,10 +178,11 @@ class MainActivity : Activity() {
 
     private fun buildHome() {
         Ui.text(pages, "SensaCT Phone", 26f, true).isAccessibilityHeading = true
-        Ui.primaryButton(pages, "Dial a number", Ui.teal) {
+        val actions = Ui.primaryGroup(pages)
+        Ui.primaryButton(actions, "Dial a number", Ui.teal) {
             showDialPad("")
         }
-        Ui.primaryButton(pages, "Contacts", Ui.navy) {
+        Ui.primaryButton(actions, "Contacts", Ui.navy) {
             if (hasContactsPermission()) {
                 showContacts()
             } else {
@@ -221,7 +226,9 @@ class MainActivity : Activity() {
         Ui.text(phone, "Phone permissions and setup", 22f, true)
         roleText = Ui.text(phone, "", 17f, true)
         defaultPhoneButton = Ui.compactButton(phone, "Set SensaCT as default Phone") { requestRole() }
-        Ui.compactButton(phone, "Allow notifications") { requestNotifications() }
+        alertStatus = Ui.text(phone, "", 17f, true)
+        refreshAlertStatus()
+        Ui.compactButton(phone, "Call notifications") { requestNotifications() }
         Ui.compactButton(phone, "Allow contacts / caller names") { requestContacts() }
         Ui.compactButton(phone, "Default-app settings / restore Phone") {
             startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
@@ -230,7 +237,7 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 34) {
             Ui.compactButton(phone, "Incoming-call full-screen permission") {
                 val permissionIntent = Intent(
-                    "android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT",
+                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
                     Uri.parse("package:$packageName")
                 )
                 try {
@@ -345,11 +352,46 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun refreshAlertStatus() {
+        val status = alertStatus ?: return
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = manager.getNotificationChannel(SensactInCallService.CHANNEL)
+        val notifications = when {
+            !manager.areNotificationsEnabled() -> "Notifications off"
+            channel == null -> "Notifications allowed"
+            channel.importance == NotificationManager.IMPORTANCE_NONE -> "Call notifications off"
+            channel.importance < NotificationManager.IMPORTANCE_HIGH -> "Call alerts set to low priority"
+            else -> "Call notifications on"
+        }
+        status.text = if (Build.VERSION.SDK_INT >= 34) {
+            val fullScreen = if (manager.canUseFullScreenIntent()) "allowed" else "off"
+            "$notifications\nFull-screen call alerts $fullScreen"
+        } else {
+            notifications
+        }
+    }
+
     private fun requestNotifications() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 103)
+            return
+        }
+        openNotificationSettings()
+    }
+
+    private fun openNotificationSettings() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = manager.getNotificationChannel(SensactInCallService.CHANNEL)
+        val settings = if (manager.areNotificationsEnabled() && channel != null) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, channel.id)
         } else {
-            message("Notifications permission is available. Check app notification settings if alerts are hidden.")
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        }
+        try {
+            startActivity(settings.putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        } catch (_: ActivityNotFoundException) {
+            message("Open SensaCT Phone in Android Settings to manage call alerts.")
         }
     }
 
@@ -491,6 +533,15 @@ class MainActivity : Activity() {
             startScan()
         } else if (requestCode == 102) {
             message("Bluetooth scan permission was denied. SensaCT cannot connect until it is allowed.")
+        } else if (requestCode == 103) {
+            refreshAlertStatus()
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_DENIED) {
+                AlertDialog.Builder(this)
+                    .setMessage("Allow notifications for incoming call alerts.")
+                    .setNegativeButton("Close", null)
+                    .setPositiveButton("Open settings") { _, _ -> openNotificationSettings() }
+                    .show()
+            }
         } else if (requestCode == 105) {
             if (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
                 message("Tap Call when you are ready.")

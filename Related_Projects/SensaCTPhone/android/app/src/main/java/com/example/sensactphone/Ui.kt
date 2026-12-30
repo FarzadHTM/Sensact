@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.*
@@ -143,6 +144,16 @@ object Ui {
         button.background = shape(button.context, color, radius = 18)
     }
 
+    /** Keep both actions on one row when vertical space is limited. */
+    fun primaryGroup(parent: LinearLayout): LinearLayout {
+        val config = parent.resources.configuration
+        return if (config.screenHeightDp < 420 || config.screenWidthDp > config.screenHeightDp) {
+            row(parent)
+        } else {
+            parent
+        }
+    }
+
     fun primaryButton(
         parent: LinearLayout,
         title: String,
@@ -156,7 +167,21 @@ object Ui {
             shape(context, color, radius = 18),
             null
         )
-        (layoutParams as LinearLayout.LayoutParams).topMargin = dp(context, 8)
+        val params = layoutParams as LinearLayout.LayoutParams
+        params.topMargin = dp(context, 8)
+        if (parent.orientation == LinearLayout.HORIZONTAL) {
+            val heightDp = (resources.configuration.screenHeightDp * 38 / 100).coerceIn(56, 108)
+            params.width = 0
+            params.weight = 1f
+            params.height = dp(context, heightDp)
+            if (parent.indexOfChild(this) > 0) params.marginStart = dp(context, 12)
+            minHeight = params.height
+            setPadding(dp(context, 6), dp(context, 4), dp(context, 6), dp(context, 4))
+            maxLines = 2
+            setAutoSizeTextTypeUniformWithConfiguration(
+                dp(context, 14), textSize.toInt(), 1, TypedValue.COMPLEX_UNIT_PX
+            )
+        }
     }
 
     fun compactButton(
