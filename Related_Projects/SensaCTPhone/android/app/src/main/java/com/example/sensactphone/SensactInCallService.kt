@@ -3,6 +3,7 @@
 package com.example.sensactphone
 
 import android.annotation.TargetApi
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,6 +15,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.OutcomeReceiver
+import android.os.PowerManager
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.CallEndpoint
@@ -44,6 +46,30 @@ class SensactInCallService : InCallService() {
 
     private var notifiedCall: Call? = null
     private var actionUri: Uri? = null
+    private var waitingForScreen = false
+    private var postedId: Int? = null
+    private val fallback = Runnable {
+        waitingForScreen = false
+        if (CallController.service === this) updateCallNotification()
+    }
+
+    // On an unlocked phone give the large controls a chance to appear first.
+    // Only a new call or a rotation starts this timer, never a caller detail update.
+    private fun waitForControls() {
+        if (waitingForScreen) return
+        waitingForScreen = true
+        AppState.main.postDelayed(fallback, 450L)
+    }
+
+    private fun stopWaiting() {
+        if (waitingForScreen) AppState.main.removeCallbacks(fallback)
+        waitingForScreen = false
+    }
+
+    fun controlsVisibilityChanged(rotating: Boolean = false) {
+        if (rotating && !CallActivity.controlsVisible) waitForControls()
+        updateCallNotification()
+    }
 
 
     // =========================================================
@@ -62,7 +88,7 @@ class SensactInCallService : InCallService() {
         )
 
         channel.description =
-            "Incoming and ongoing SensaCT call controls"
+            "Incoming calls when the call screen is hidden"
 
         // Telecom itself provides the ringtone.
         // Do not create a second ringtone from the notification.
@@ -73,8 +99,15 @@ class SensactInCallService : InCallService() {
         channel.lockscreenVisibility =
             Notification.VISIBILITY_PRIVATE
 
+        val quiet = NotificationChannel(
+            QUIET_CHANNEL, "SensaCT call status", NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
         getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(channel)
+            .createNotificationChannels(listOf(channel, quiet))
     }
 
 
@@ -87,15 +120,15 @@ class SensactInCallService : InCallService() {
 
         resetSpeakerConfirmation()
 
-        // add() refreshes the notification, including its full-screen intent.
+        // Leave the immediate full-screen notification path intact on a locked
+        // or sleeping phone. Telecom continues handling the ringtone throughout.
+        if (call.state == Call.STATE_RINGING && !CallActivity.controlsVisible &&
+            getSystemService(PowerManager::class.java).isInteractive &&
+            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        ) {
+            waitForControls()
+        }
         CallController.add(call)
-
-        // Also attempt to bring our accessible CallActivity
-        // to the foreground immediately.
-        //
-        // This is especially useful when the phone is unlocked.
-        // Newer Android versions may still choose to keep a
-        // heads-up notification instead.
         showControls()
     }
 
@@ -148,7 +181,10 @@ class SensactInCallService : InCallService() {
             )
 
         } catch (e: RuntimeException) {
-
+            if (waitingForScreen) {
+                stopWaiting()
+                updateCallNotification()
+            }
             AppState.log(
                 "Android kept the incoming-call notification in front; " +
                         "tap it to show SensaCT call controls."
@@ -392,7 +428,10 @@ class SensactInCallService : InCallService() {
         val manager = getSystemService(NotificationManager::class.java)
         val calls = CallController.calls()
         val ringingCall = calls.firstOrNull { it.state == Call.STATE_RINGING }
-        val newRing = ringingCall != null && ringingCall !== notifiedCall
+        if (ringingCall == null || CallActivity.controlsVisible) stopWaiting()
+        val alert = ringingCall != null && !CallActivity.controlsVisible && !waitingForScreen
+        val id = if (alert) ID else QUIET_ID
+        val newRing = alert && (ringingCall !== notifiedCall || postedId != ID)
         if (ringingCall !== notifiedCall) {
             // Never reuse a notification action for a different caller.
             notifiedCall = ringingCall
@@ -400,9 +439,14 @@ class SensactInCallService : InCallService() {
         }
 
         if (calls.isEmpty()) {
-            manager.cancel(ID)
+            postedId?.let { manager.cancel(it) }
+            postedId = null
             return
         }
+
+        // Different IDs allow Android to drop a heads-up banner immediately
+        // without changing the user's incoming-call channel settings.
+        if (postedId != id) postedId?.let { manager.cancel(it) }
 
 
         // -----------------------------------------------------
@@ -474,7 +518,7 @@ class SensactInCallService : InCallService() {
         val notification =
             Notification.Builder(
                 this,
-                CHANNEL
+                if (alert) CHANNEL else QUIET_CHANNEL
             )
                 .setSmallIcon(
                     android.R.drawable.sym_action_call
@@ -490,7 +534,7 @@ class SensactInCallService : InCallService() {
                 .setOngoing(true)
                 .setContentIntent(pi)
                 .setPriority(
-                    Notification.PRIORITY_MAX
+                    if (alert) Notification.PRIORITY_MAX else Notification.PRIORITY_LOW
                 )
                 .setOnlyAlertOnce(!newRing)
 
@@ -503,8 +547,8 @@ class SensactInCallService : InCallService() {
             val uri = checkNotNull(actionUri)
             val answer = callAction(ANSWER, uri)
             val decline = callAction(DECLINE, uri)
-            notification.setFullScreenIntent(pi, true)
-            if (Build.VERSION.SDK_INT >= 31) {
+            if (alert) notification.setFullScreenIntent(pi, true)
+            if (alert && Build.VERSION.SDK_INT >= 31) {
                 val caller = Person.Builder().setName(title).build()
                 notification.setStyle(Notification.CallStyle.forIncomingCall(caller, decline, answer))
             } else {
@@ -514,10 +558,8 @@ class SensactInCallService : InCallService() {
         }
 
 
-        manager.notify(
-            ID,
-            notification.build()
-        )
+        manager.notify(id, notification.build())
+        postedId = id
     }
 
 
@@ -529,11 +571,13 @@ class SensactInCallService : InCallService() {
 
         audioAttempt++
 
-        CallController.detach(this)
-
-        getSystemService(
-            NotificationManager::class.java
-        ).cancel(ID)
+        stopWaiting()
+        if (CallController.service === this) {
+            CallController.detach(this)
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.cancel(ID)
+            manager.cancel(QUIET_ID)
+        }
 
         super.onDestroy()
     }
@@ -552,7 +596,8 @@ class SensactInCallService : InCallService() {
         const val CHANNEL =
             "sensact_calls_v2"
 
-        const val ID =
-            42
+        const val ID = 42
+        private const val QUIET_CHANNEL = "sensact_call_status"
+        private const val QUIET_ID = 43
     }
 }

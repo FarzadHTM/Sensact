@@ -9,6 +9,11 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.telecom.Call
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
@@ -19,6 +24,13 @@ import android.os.Build
 
 /** Patient-facing incoming and ongoing call UI. */
 class CallActivity : Activity() {
+    companion object {
+        // Track visibility without retaining an Activity. A banner can take focus
+        // without actually hiding these controls.
+        private var startedScreens = 0
+        val controlsVisible: Boolean get() = startedScreens > 0
+    }
+
     private lateinit var root: LinearLayout
     private lateinit var fixedHeader: LinearLayout
     private var shownRingingCall: Call? = null
@@ -43,11 +55,15 @@ class CallActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        startedScreens++
         AppState.watch(watcher)
+        CallController.service?.controlsVisibilityChanged()
     }
 
     override fun onStop() {
         AppState.unwatch(watcher)
+        startedScreens--
+        CallController.service?.controlsVisibilityChanged(isChangingConfigurations)
         super.onStop()
     }
 
@@ -75,9 +91,9 @@ class CallActivity : Activity() {
         }
         if (ringingCall != null) {
             keypad?.dismiss()
-            val caller = CallController.callerLabel(ringingCall)
+            val caller = callerHeading(ringingCall)
             ringingHeading?.let { heading ->
-                if (heading.text.toString() != caller) {
+                if (heading.text.toString() != caller.toString()) {
                     heading.text = caller
                     (heading.parent as ScrollView).scrollTo(0, 0)
                 }
@@ -127,11 +143,23 @@ class CallActivity : Activity() {
 
         calls.sortedBy { if (it === ringingCall) 0 else 1 }.forEach { call ->
 
-            val card = Ui.card(root)
-
-            if (call.state != Call.STATE_RINGING) {
-                Ui.centeredText(card, CallController.callerLabel(call), 30f, true)
+            if (call.state == Call.STATE_RINGING) {
+                if (call === ringingCall) {
+                    val hint = when {
+                        calls.size > 1 -> "Switch paused during multiple calls"
+                        !AppState.remoteEnabled -> "SensaCT switch off"
+                        else -> "Press switch to answer on speaker\nHold 3 seconds to decline"
+                    }
+                    Ui.centeredText(root, hint, 17f, false, Ui.muted)
+                    addContactPhoto(root, call)
+                } else {
+                    addRingingActions(Ui.card(root), call)
+                }
+                return@forEach
             }
+
+            val card = Ui.card(root)
+            Ui.centeredText(card, CallController.callerLabel(call), 30f, true)
             if (CallController.callerName(call) != null) {
                 CallController.callerNumber(call)?.let { Ui.centeredText(card, it, 22f) }
             }
@@ -151,27 +179,6 @@ class CallActivity : Activity() {
             // =====================================================
 
             when (call.state) {
-
-                // -------------------------------------------------
-                // RINGING
-                // -------------------------------------------------
-
-                Call.STATE_RINGING -> {
-
-                    if (call !== ringingCall) addRingingActions(card, call)
-                    Ui.instruction(
-                        card,
-                        "SensaCT short press",
-                        "Answer the call and use the phone speaker."
-                    )
-
-                    Ui.instruction(
-                        card,
-                        "Hold for 3 seconds",
-                        "Reject the incoming call."
-                    )
-                }
-
 
                 // -------------------------------------------------
                 // ACTIVE CALL
@@ -324,6 +331,9 @@ class CallActivity : Activity() {
         // SECONDARY STATUS INFORMATION AT BOTTOM
         // ---------------------------------------------------------
 
+        // Keep diagnostics and navigation out of the ringing screen.
+        if (ringingCall != null) return
+
         val status = Ui.card(root)
 
         Ui.text(
@@ -380,22 +390,35 @@ class CallActivity : Activity() {
         }
     }
 
-    private fun addRingingActions(parent: LinearLayout, call: Call): TextView {
-        // Only the name scrolls when it needs more than a third of the display.
-        val nameArea = object : ScrollView(this) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val limit = Ui.dp(context, resources.configuration.screenHeightDp / 3)
-                val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
-                    limit
-                } else {
-                    minOf(limit, MeasureSpec.getSize(heightMeasureSpec))
-                }
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
-            }
+    private fun callerHeading(call: Call): CharSequence {
+        val result = SpannableStringBuilder()
+        fun detail(value: String) {
+            val start = result.length
+            result.append(value)
+            result.setSpan(RelativeSizeSpan(0.68f), start, result.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            result.setSpan(ForegroundColorSpan(Ui.muted), start, result.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        if (resources.configuration.screenHeightDp >= 480) {
+            detail("Incoming call")
+            result.append('\n')
+        }
+        val label = CallController.callerLabel(call)
+        result.append(label)
+        CallController.callerNumber(call)?.takeIf { it != label }?.let {
+            result.append('\n')
+            detail(it)
+        }
+        return result
+    }
+
+    private fun addRingingActions(parent: LinearLayout, call: Call): TextView {
+        // Reserve the same space before and after Android resolves the contact.
+        // Only the heading scrolls for long names or enlarged system text.
+        val height = resources.configuration.screenHeightDp
+        val nameArea = ScrollView(this).apply { isFillViewport = true }
         val heading = TextView(this).apply {
-            text = CallController.callerLabel(call)
-            textSize = 24f
+            text = callerHeading(call)
+            textSize = if (height >= 480) 26f else 22f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Ui.navy)
@@ -403,15 +426,30 @@ class CallActivity : Activity() {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         nameArea.addView(heading, android.widget.FrameLayout.LayoutParams(-1, -2))
-        parent.addView(nameArea, LinearLayout.LayoutParams(-1, -2))
+        val nameHeight = minOf(156, height * 29 / 100)
+        parent.addView(nameArea, LinearLayout.LayoutParams(-1, Ui.dp(this, nameHeight)))
 
         val actions = Ui.primaryGroup(parent)
-        Ui.primaryButton(actions, "Answer", Ui.teal) {
-            CallController.answer(call)
-        }.contentDescription = "Answer incoming call"
-        Ui.primaryButton(actions, "Decline", Ui.red) {
-            CallController.reject(call)
-        }.contentDescription = "Decline incoming call"
+        val horizontal = actions.orientation == LinearLayout.HORIZONTAL
+        val buttonHeight = if (horizontal) (height * 40 / 100).coerceIn(56, 164)
+                           else (height * 23 / 100).coerceIn(108, 180)
+
+        fun action(title: String, color: Int, onTap: () -> Unit) {
+            Ui.primaryButton(actions, title, color, onTap).apply {
+                contentDescription = "$title incoming call"
+                val params = layoutParams as LinearLayout.LayoutParams
+                params.height = Ui.dp(context, buttonHeight)
+                params.topMargin = Ui.dp(context, if (horizontal) 8 else 12)
+                minHeight = params.height
+                setPadding(Ui.dp(context, 6), 0, Ui.dp(context, 6), 0)
+                maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(
+                    14, 34, 1, TypedValue.COMPLEX_UNIT_SP
+                )
+            }
+        }
+        action("Answer", Ui.teal) { CallController.answer(call) }
+        action("Decline", Ui.red) { CallController.reject(call) }
         return heading
     }
 
