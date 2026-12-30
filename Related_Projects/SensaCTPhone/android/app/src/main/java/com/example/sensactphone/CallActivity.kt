@@ -9,14 +9,22 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.telecom.Call
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.os.Build
 
 /** Patient-facing incoming and ongoing call UI. */
 class CallActivity : Activity() {
+    private lateinit var root: LinearLayout
+    private var fixedHeader: LinearLayout? = null
+    private var shownRingingCall: Call? = null
+    private var ringingHeading: TextView? = null
+    private var keypad: AlertDialog? = null
     private val watcher: () -> Unit = { render() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,6 +33,14 @@ class CallActivity : Activity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
+        if (resources.configuration.screenHeightDp >= 360) {
+            fixedHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(Ui.dp(context, 18), Ui.dp(context, 8), Ui.dp(context, 18), Ui.dp(context, 8))
+                visibility = View.GONE
+            }
+        }
+        root = Ui.root(this, fixedHeader)
         render()
     }
 
@@ -38,15 +54,38 @@ class CallActivity : Activity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        keypad?.dismiss()
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         render()
     }
 
     private fun render() {
-        val root = Ui.root(this)
-
         val calls = CallController.calls()
+        val ringingCall = calls.firstOrNull { it.state == Call.STATE_RINGING }
+        root.removeAllViews()
+
+        if (shownRingingCall !== ringingCall) {
+            shownRingingCall = ringingCall
+            fixedHeader?.let { header ->
+                header.removeAllViews()
+                header.visibility = if (ringingCall == null) View.GONE else View.VISIBLE
+                ringingHeading = ringingCall?.let { addRingingActions(header, it) }
+            }
+            (root.parent as ScrollView).scrollTo(0, 0)
+        }
+        if (ringingCall != null) {
+            keypad?.dismiss()
+            val heading = ringingHeading ?: addRingingActions(root, ringingCall)
+            val caller = CallController.callerName(ringingCall)
+                ?: CallController.callerNumber(ringingCall)
+            val title = if (caller.isNullOrBlank()) "Incoming call" else "Incoming call · $caller"
+            if (heading.text.toString() != title) heading.text = title
+        }
 
         // ---------------------------------------------------------
         // NO ACTIVE CALL
@@ -89,7 +128,7 @@ class CallActivity : Activity() {
         // LIVE CALL
         // ---------------------------------------------------------
 
-        calls.forEach { call ->
+        calls.sortedBy { if (it === ringingCall) 0 else 1 }.forEach { call ->
 
             val card = Ui.card(root)
 
@@ -152,24 +191,7 @@ class CallActivity : Activity() {
 
                 Call.STATE_RINGING -> {
 
-                    Ui.patientButton(
-                        card,
-                        "ANSWER CALL",
-                        Ui.teal
-                    ) {
-                        CallController.answer(call)
-                    }
-
-                    Ui.patientButton(
-                        card,
-                        "REJECT CALL",
-                        Ui.red
-                    ) {
-                        CallController.reject(call)
-                    }
-
-
-                    // Instructions come AFTER the buttons.
+                    if (call !== ringingCall) addRingingActions(card, call)
                     Ui.instruction(
                         card,
                         "SensaCT short press",
@@ -190,15 +212,7 @@ class CallActivity : Activity() {
 
                 Call.STATE_ACTIVE -> {
 
-                    // Most important emergency/fallback button first.
-                    Ui.patientButton(
-                        card,
-                        "END CALL",
-                        Ui.red
-                    ) {
-                        CallController.end(call)
-                    }
-
+                    Ui.primaryButton(card, "End call", Ui.red) { CallController.end(call) }
 
                     Ui.button(
                         card,
@@ -399,6 +413,20 @@ class CallActivity : Activity() {
         }
     }
 
+    private fun addRingingActions(parent: LinearLayout, call: Call): TextView {
+        val heading = Ui.centeredText(parent, "Incoming call", 22f, true).apply {
+            isAccessibilityHeading = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        Ui.primaryButton(parent, "Answer", Ui.teal) {
+            CallController.answer(call)
+        }.contentDescription = "Answer incoming call"
+        Ui.primaryButton(parent, "Decline", Ui.red) {
+            CallController.reject(call)
+        }.contentDescription = "Decline incoming call"
+        return heading
+    }
 
     private fun addContactPhoto(card: LinearLayout, call: Call) {
 
@@ -461,7 +489,8 @@ class CallActivity : Activity() {
             }
         }
 
-        AlertDialog.Builder(this)
+        keypad?.dismiss()
+        keypad = AlertDialog.Builder(this)
             .setTitle("Call keypad")
             .setView(layout)
             .setNegativeButton("Close", null)

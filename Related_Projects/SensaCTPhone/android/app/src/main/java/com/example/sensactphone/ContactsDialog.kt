@@ -39,9 +39,9 @@ class ContactsDialog(
     private val adapter = object : ArrayAdapter<ContactNumber>(activity, android.R.layout.simple_list_item_1) {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val row = convertView as? TextView ?: TextView(context).apply {
-                textSize = 20f
+                textSize = 22f
                 setTextColor(Ui.navy)
-                minHeight = Ui.dp(context, 80)
+                minHeight = Ui.dp(context, 96)
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12))
             }
@@ -71,7 +71,7 @@ class ContactsDialog(
             isEnabled = false
         }
         content.addView(search, LinearLayout.LayoutParams(-1, -2))
-        Ui.button(content, "Close contacts") { dismiss() }
+        Ui.compactButton(content, "Close contacts") { dismiss() }
         status = Ui.notice(content, "Loading contacts…").apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
@@ -178,10 +178,10 @@ class ContactsDialog(
         }
         Ui.text(content, contact.name, 26f, true).isAccessibilityHeading = true
         Ui.text(content, contact.description, 20f)
-        Ui.patientButton(content, "Call", Ui.teal) {
+        Ui.primaryButton(content, "Call", Ui.teal) {
             if (placeCall(contact.number)) dismiss()
         }
-        Ui.button(content, "Back to contacts") { prompt.dismiss() }
+        Ui.compactButton(content, "Back to contacts") { prompt.dismiss() }
         prompt.setContentView(ScrollView(activity).apply { addView(content) })
         confirmation = prompt
         prompt.setOnDismissListener {

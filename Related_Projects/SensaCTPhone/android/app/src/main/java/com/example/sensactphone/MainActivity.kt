@@ -28,6 +28,7 @@ import android.view.ViewGroup
 @SuppressLint("MissingPermission")
 class MainActivity : Activity() {
     private lateinit var pages: LinearLayout
+    private lateinit var pageScroll: ScrollView
     private var tab = "Home"
 
     private var bleText: TextView? = null
@@ -38,12 +39,12 @@ class MainActivity : Activity() {
     private var defaultPhoneButton: Button? = null
     private var remoteStateText: TextView? = null
     private var armButton: Button? = null
+    private var currentCallButton: Button? = null
     private var logText: TextView? = null
     private var deviceList: LinearLayout? = null
     private var dialDialog: Dialog? = null
     private var dialEntry: EditText? = null
     private var contactsDialog: ContactsDialog? = null
-    private val navButtons = linkedMapOf<String, Button>()
 
     private var scanning = false
     private var scanner: BluetoothLeScanner? = null
@@ -58,21 +59,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         tab = savedInstanceState?.getString("tab") ?: "Home"
 
-        val root = Ui.root(this)
-        val scroll = root.parent as ScrollView
-        Ui.text(root, "SensaCT Phone", 30f, true)
-
-        val tabs = Ui.row(root)
-        listOf("Home", "Setup", "Log").forEach { label ->
-            navButtons[label] = Ui.smallButton(tabs, label) {
-                tab = label
-                buildPage()
-                scroll.scrollTo(0, 0)
-            }
-        }
-
-        pages = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(pages)
+        pages = Ui.root(this)
+        pageScroll = pages.parent as ScrollView
 
         buildPage()
         if (savedInstanceState == null) {
@@ -122,6 +110,14 @@ class MainActivity : Activity() {
         if (::pages.isInitialized) refresh()
     }
 
+    override fun onBackPressed() {
+        when (tab) {
+            "Log" -> showPage("Setup")
+            "Setup" -> showPage("Home")
+            else -> super.onBackPressed()
+        }
+    }
+
     private fun resumeSavedConnection() {
         if (AppState.selectedC5Address == null || !BleButtonService.canConnect(this)) return
         startC5Service(Intent(this, BleButtonService::class.java))
@@ -137,10 +133,15 @@ class MainActivity : Activity() {
 
     private fun handleDialIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_DIAL || intent?.action == Intent.ACTION_VIEW) {
-            tab = "Home"
-            buildPage()
+            showPage("Home")
             showDialPad(intent.data?.schemeSpecificPart ?: "")
         }
+    }
+
+    private fun showPage(page: String) {
+        tab = page
+        buildPage()
+        pageScroll.scrollTo(0, 0)
     }
 
     private fun buildPage() {
@@ -152,6 +153,7 @@ class MainActivity : Activity() {
         defaultPhoneButton = null
         remoteStateText = null
         armButton = null
+        currentCallButton = null
         logText = null
         deviceList = null
 
@@ -171,53 +173,40 @@ class MainActivity : Activity() {
     }
 
     private fun buildHome() {
-        val phone = Ui.card(pages)
-        Ui.patientButton(phone, "Dial a number", Ui.teal) {
+        Ui.text(pages, "SensaCT Phone", 26f, true).isAccessibilityHeading = true
+        Ui.primaryButton(pages, "Dial a number", Ui.teal) {
             showDialPad("")
         }
-        Ui.patientButton(phone, "Contacts", Ui.navy) {
+        Ui.primaryButton(pages, "Contacts", Ui.navy) {
             if (hasContactsPermission()) {
                 showContacts()
             } else {
                 requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), OPEN_CONTACTS_PERMISSION)
             }
         }
-        defaultPhoneButton = Ui.button(phone, "Set SensaCT as default Phone") {
-            requestRole()
-        }
-
-        val status = Ui.card(pages)
-        Ui.text(status, "SensaCT status", 22f, true)
-        remoteStateText = Ui.centeredText(status, "", 30f, true)
-        bleText = Ui.centeredText(status, "", 19f, true)
-        callText = Ui.centeredText(status, "", 24f, true)
-        routeText = Ui.centeredText(status, "", 17f)
-
-        armButton = Ui.patientButton(status, "Turn ON call control", Ui.teal) {
-            toggleArm()
-        }
-
-        val controls = Ui.card(pages)
-        Ui.text(controls, "Phone controls", 22f, true)
-        Ui.patientButton(controls, "Open current call screen", Ui.navy) {
+        currentCallButton = Ui.compactButton(pages, "Return to call") {
             startActivity(Intent(this, CallActivity::class.java))
         }
-
-        val help = Ui.card(pages)
-        Ui.text(help, "Using the SensaCT switch", 23f, true)
-        Ui.instruction(help, "Short press", "Answer an incoming call. During an active call, a short press ends the call.")
-        Ui.instruction(help, "Hold for 3 seconds", "Reject an incoming call. A long press during an active call is ignored.")
-        Ui.notice(help, "When call control is ON, the physical SensaCT switch is the main control. The large on-screen buttons are available as a backup.")
+        Ui.compactButton(pages, "Settings") { showPage("Setup") }
+        remoteStateText = Ui.centeredText(pages, "", 16f, true)
     }
 
     /** Caregiver/setup page. Keeps technical controls away from the patient's main screen. */
     private fun buildSetup() {
+        Ui.text(pages, "Settings", 26f, true).isAccessibilityHeading = true
+        Ui.compactButton(pages, "Back to Home") { showPage("Home") }
+        Ui.compactButton(pages, "Event log") { showPage("Log") }
+
         val connection = Ui.card(pages)
         Ui.text(connection, "SensaCT connection", 22f, true)
+        remoteStateText = Ui.text(connection, "", 17f, true)
         bleText = Ui.text(connection, "", 20f, true)
         eventText = Ui.text(connection, "", 16f)
-        Ui.button(connection, "Scan for SensaCT C5", Ui.teal) { startScan() }
-        Ui.button(connection, "Disconnect C5") {
+        callText = Ui.text(connection, "", 17f)
+        routeText = Ui.text(connection, "", 16f)
+        armButton = Ui.compactButton(connection, "Turn ON call control", Ui.teal) { toggleArm() }
+        Ui.compactButton(connection, "Scan for SensaCT C5", Ui.teal) { startScan() }
+        Ui.compactButton(connection, "Disconnect C5") {
             stopScan()
             AppState.disconnectC5()
             stopService(Intent(this, BleButtonService::class.java))
@@ -231,15 +220,15 @@ class MainActivity : Activity() {
         val phone = Ui.card(pages)
         Ui.text(phone, "Phone permissions and setup", 22f, true)
         roleText = Ui.text(phone, "", 17f, true)
-        defaultPhoneButton = Ui.button(phone, "Set SensaCT as default Phone") { requestRole() }
-        Ui.button(phone, "Allow notifications") { requestNotifications() }
-        Ui.button(phone, "Allow contacts / caller names") { requestContacts() }
-        Ui.button(phone, "Default-app settings / restore Phone") {
+        defaultPhoneButton = Ui.compactButton(phone, "Set SensaCT as default Phone") { requestRole() }
+        Ui.compactButton(phone, "Allow notifications") { requestNotifications() }
+        Ui.compactButton(phone, "Allow contacts / caller names") { requestContacts() }
+        Ui.compactButton(phone, "Default-app settings / restore Phone") {
             startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
         }
 
         if (Build.VERSION.SDK_INT >= 34) {
-            Ui.button(phone, "Incoming-call full-screen permission") {
+            Ui.compactButton(phone, "Incoming-call full-screen permission") {
                 val permissionIntent = Intent(
                     "android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT",
                     Uri.parse("package:$packageName")
@@ -256,16 +245,22 @@ class MainActivity : Activity() {
 
         Ui.notice(phone, "Call control resumes when the selected C5 is ready and SensaCT is the default Phone app. Turn OFF pauses call control. Disconnect C5 stops automatic reconnect.")
 
+        val help = Ui.card(pages)
+        Ui.text(help, "Using the SensaCT switch", 22f, true)
+        Ui.instruction(help, "Short press", "Answer an incoming call or end an active call.")
+        Ui.instruction(help, "Hold for 3 seconds", "Decline an incoming call.")
+
         val safety = Ui.card(pages)
         Ui.text(safety, "Support information", 20f, true)
         Ui.notice(safety, "The selected C5 uses the SensaCT BLE service. This prototype does not use application-level BLE authentication, so keep setup and pairing under caregiver/staff control.")
     }
 
     private fun buildLog() {
+        Ui.compactButton(pages, "Back to Settings") { showPage("Setup") }
         val card = Ui.card(pages)
         Ui.text(card, "Local event log", 22f, true)
         Ui.notice(card, "For troubleshooting only. The last 100 events are kept in memory; caller numbers are not logged.")
-        Ui.button(card, "Clear log") { AppState.clearLog() }
+        Ui.compactButton(card, "Clear log") { AppState.clearLog() }
         logText = Ui.text(card, "", 15f).apply { setTextIsSelectable(true) }
     }
 
@@ -304,10 +299,7 @@ class MainActivity : Activity() {
             }
         }
 
-        navButtons.forEach { (label, button) ->
-            button.isEnabled = label != tab
-        }
-
+        currentCallButton?.visibility = if (CallController.hasCalls()) View.VISIBLE else View.GONE
         logText?.text = AppState.logText()
     }
 
@@ -341,7 +333,7 @@ class MainActivity : Activity() {
         }
 
         if (!AppState.subscribed) {
-            message("Connect the SensaCT C5 in Setup and wait for notifications ON first.")
+            message("Connect the SensaCT C5 in Settings and wait for notifications ON first.")
             return
         }
 
@@ -567,7 +559,7 @@ class MainActivity : Activity() {
 
                 setPadding(
                     Ui.dp(this@MainActivity, 22),
-                    Ui.dp(this@MainActivity, 28),
+                    Ui.dp(this@MainActivity, 10),
                     Ui.dp(this@MainActivity, 22),
                     Ui.dp(this@MainActivity, 28)
                 )
@@ -786,43 +778,28 @@ class MainActivity : Activity() {
         }
 
 
-        // ---------------------------------------------------------
-        // CALL — VERY LARGE
-        // ---------------------------------------------------------
+        Ui.compactButton(content, "Close dial pad") { dialog.dismiss() }
 
-        Ui.patientButton(
-            content,
-            "CALL",
-            Ui.teal
-        ) {
-
-            if (placeCall(entry.text.toString())) {
-                dialog.dismiss()
+        // On a phone-sized screen, keep Call visible while the keypad scrolls.
+        val footer = if (resources.configuration.screenHeightDp >= 360) {
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(Ui.dp(context, 18), 0, Ui.dp(context, 18), Ui.dp(context, 12))
             }
+        } else {
+            content
+        }
+        Ui.primaryButton(footer, "Call", Ui.teal) {
+            if (placeCall(entry.text.toString())) dialog.dismiss()
         }
 
-
-        // ---------------------------------------------------------
-        // CANCEL
-        // ---------------------------------------------------------
-
-        Ui.button(
-            content,
-            "Cancel",
-            Ui.red
-        ) {
-
-            dialog.dismiss()
+        val layout = if (footer === content) scroll else LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Ui.background)
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(footer, LinearLayout.LayoutParams(-1, -2))
         }
-
-
-        // ---------------------------------------------------------
-        // SHOW FULL SCREEN
-        // ---------------------------------------------------------
-
-        dialog.setContentView(
-            scroll
-        )
+        dialog.setContentView(layout)
 
         dialog.setOnShowListener {
 

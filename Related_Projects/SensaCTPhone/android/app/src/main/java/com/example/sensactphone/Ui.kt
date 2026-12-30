@@ -2,9 +2,11 @@ package com.example.sensactphone
 
 import android.app.Activity
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.*
@@ -28,14 +30,14 @@ object Ui {
             if (borderColor != null) setStroke(dp(c, 1), borderColor)
         }
 
-    fun root(activity: Activity): LinearLayout {
+    fun root(activity: Activity, fixedHeader: LinearLayout? = null): LinearLayout {
         activity.window.statusBarColor = navy
         activity.window.navigationBarColor = navy
 
         val scroll = ScrollView(activity).apply {
             setBackgroundColor(Ui.background)
             isFillViewport = true
-            fitsSystemWindows = true
+            fitsSystemWindows = fixedHeader == null
         }
 
         val column = LinearLayout(activity).apply {
@@ -44,7 +46,17 @@ object Ui {
         }
 
         scroll.addView(column, ViewGroup.LayoutParams(-1, -2))
-        activity.setContentView(scroll)
+        if (fixedHeader == null) {
+            activity.setContentView(scroll)
+        } else {
+            activity.setContentView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                fitsSystemWindows = true
+                setBackgroundColor(Ui.background)
+                addView(fixedHeader, LinearLayout.LayoutParams(-1, -2))
+                addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            })
+        }
         return column
     }
 
@@ -129,6 +141,34 @@ object Ui {
 
     fun setButtonColor(button: Button, color: Int) {
         button.background = shape(button.context, color, radius = 18)
+    }
+
+    fun primaryButton(
+        parent: LinearLayout,
+        title: String,
+        color: Int,
+        action: () -> Unit
+    ): Button = patientButton(parent, title, color, action).apply {
+        textSize = 28f
+        minHeight = dp(context, 108)
+        background = RippleDrawable(
+            ColorStateList.valueOf(0x38FFFFFF),
+            shape(context, color, radius = 18),
+            null
+        )
+        (layoutParams as LinearLayout.LayoutParams).topMargin = dp(context, 8)
+    }
+
+    fun compactButton(
+        parent: LinearLayout,
+        title: String,
+        color: Int = navy,
+        action: () -> Unit
+    ): Button = button(parent, title, color, action).apply {
+        textSize = 17f
+        minHeight = dp(context, 52)
+        setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8))
+        (layoutParams as LinearLayout.LayoutParams).topMargin = dp(context, 8)
     }
 
     fun row(parent: LinearLayout) = LinearLayout(parent.context).apply {
