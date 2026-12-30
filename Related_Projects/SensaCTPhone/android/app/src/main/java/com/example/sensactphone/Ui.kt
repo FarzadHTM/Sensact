@@ -184,6 +184,26 @@ object Ui {
         }
     }
 
+    /** A stable touch target with a label fitted to the available width. */
+    fun largeAction(
+        parent: LinearLayout,
+        title: String,
+        color: Int,
+        heightDp: Int,
+        topDp: Int,
+        maxSp: Int = 34,
+        lines: Int = 1,
+        action: () -> Unit
+    ): Button = primaryButton(parent, title, color, action).apply {
+        val params = layoutParams as LinearLayout.LayoutParams
+        params.height = dp(context, heightDp)
+        params.topMargin = dp(context, topDp)
+        minHeight = params.height
+        setPadding(dp(context, 6), 0, dp(context, 6), 0)
+        maxLines = lines
+        setAutoSizeTextTypeUniformWithConfiguration(14, maxSp, 1, TypedValue.COMPLEX_UNIT_SP)
+    }
+
     fun compactButton(
         parent: LinearLayout,
         title: String,

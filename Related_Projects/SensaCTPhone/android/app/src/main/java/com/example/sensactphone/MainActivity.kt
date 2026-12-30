@@ -104,7 +104,14 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleDialIntent(intent)
+        if (intent.action == SHOW_HOME) {
+            dialDialog?.dismiss()
+            contactsDialog?.dismiss()
+            stopScan()
+            showPage("Home")
+        } else {
+            handleDialIntent(intent)
+        }
     }
 
     override fun onResume() {
@@ -179,10 +186,15 @@ class MainActivity : Activity() {
     private fun buildHome() {
         Ui.text(pages, "SensaCT Phone", 26f, true).isAccessibilityHeading = true
         val actions = Ui.primaryGroup(pages)
-        Ui.primaryButton(actions, "Dial a number", Ui.teal) {
+        val height = resources.configuration.screenHeightDp
+        val horizontal = actions.orientation == LinearLayout.HORIZONTAL
+        val target = if (horizontal) (height * 42 / 100).coerceIn(56, 178)
+                     else (height * 28 / 100).coerceIn(108, 220)
+        val gap = if (horizontal) 8 else 14
+        Ui.largeAction(actions, "Dial a number", Ui.teal, target, gap, lines = 2) {
             showDialPad("")
         }
-        Ui.primaryButton(actions, "Contacts", Ui.navy) {
+        Ui.largeAction(actions, "Contacts", Ui.navy, target, gap) {
             if (hasContactsPermission()) {
                 showContacts()
             } else {
@@ -192,7 +204,11 @@ class MainActivity : Activity() {
         currentCallButton = Ui.compactButton(pages, "Return to call") {
             startActivity(Intent(this, CallActivity::class.java))
         }
-        Ui.compactButton(pages, "Settings") { showPage("Setup") }
+        Ui.compactButton(pages, "Settings") { showPage("Setup") }.apply {
+            background = Ui.shape(context, android.graphics.Color.WHITE, Ui.border)
+            setTextColor(Ui.navy)
+            (layoutParams as LinearLayout.LayoutParams).topMargin = Ui.dp(context, 16)
+        }
         remoteStateText = Ui.centeredText(pages, "", 16f, true)
     }
 
@@ -285,10 +301,11 @@ class MainActivity : Activity() {
         defaultPhoneButton?.visibility = if (isDefaultPhone) View.GONE else View.VISIBLE
 
         remoteStateText?.apply {
+            val feature = if (tab == "Home") "SensaCT switch" else "Call control"
             text = when {
-                AppState.remoteEnabled -> "Call control ON"
-                AppState.controlRequested -> "Call control paused"
-                else -> "Call control OFF"
+                AppState.remoteEnabled -> "$feature ON"
+                AppState.controlRequested -> "$feature paused"
+                else -> "$feature OFF"
             }
             setTextColor(if (AppState.remoteEnabled) Ui.teal else Ui.amber)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -918,8 +935,9 @@ class MainActivity : Activity() {
         AppState.log(text)
     }
 
-    private companion object {
-        const val CALLER_NAMES_PERMISSION = 106
-        const val OPEN_CONTACTS_PERMISSION = 107
+    companion object {
+        internal const val SHOW_HOME = "com.example.sensactphone.SHOW_HOME"
+        private const val CALLER_NAMES_PERMISSION = 106
+        private const val OPEN_CONTACTS_PERMISSION = 107
     }
 }

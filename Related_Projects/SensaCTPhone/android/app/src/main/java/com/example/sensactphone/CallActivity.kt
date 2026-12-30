@@ -4,6 +4,7 @@ package com.example.sensactphone
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
@@ -13,9 +14,9 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -33,8 +34,11 @@ class CallActivity : Activity() {
 
     private lateinit var root: LinearLayout
     private lateinit var fixedHeader: LinearLayout
-    private var shownRingingCall: Call? = null
-    private var ringingHeading: TextView? = null
+    private var foreground = false
+    private var shownCall: Call? = null
+    private var shownState: Int? = null
+    private var heading: TextView? = null
+    private var muteButton: Button? = null
     private var keypad: AlertDialog? = null
     private val watcher: () -> Unit = { render() }
 
@@ -60,6 +64,17 @@ class CallActivity : Activity() {
         CallController.service?.controlsVisibilityChanged()
     }
 
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        if (!CallController.hasCalls()) returnHome()
+    }
+
+    override fun onPause() {
+        foreground = false
+        super.onPause()
+    }
+
     override fun onStop() {
         AppState.unwatch(watcher)
         startedScreens--
@@ -77,69 +92,52 @@ class CallActivity : Activity() {
         render()
     }
 
+    private fun returnHome() {
+        if (isFinishing || !foreground) return
+        keypad?.dismiss()
+        // Never bring the dial pad or contacts over the lock screen.
+        if (!getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+            startActivity(Intent(this, MainActivity::class.java)
+                .setAction(MainActivity.SHOW_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+        finish()
+    }
+
     private fun render() {
+        if (isFinishing) return
         val calls = CallController.calls()
-        val ringingCall = calls.firstOrNull { it.state == Call.STATE_RINGING }
-        root.removeAllViews()
-
-        if (shownRingingCall !== ringingCall) {
-            shownRingingCall = ringingCall
-            fixedHeader.removeAllViews()
-            fixedHeader.visibility = if (ringingCall == null) View.GONE else View.VISIBLE
-            ringingHeading = ringingCall?.let { addRingingActions(fixedHeader, it) }
-            (root.parent as ScrollView).scrollTo(0, 0)
-        }
-        if (ringingCall != null) {
-            keypad?.dismiss()
-            val caller = callerHeading(ringingCall)
-            ringingHeading?.let { heading ->
-                if (heading.text.toString() != caller.toString()) {
-                    heading.text = caller
-                    (heading.parent as ScrollView).scrollTo(0, 0)
-                }
-            }
-        }
-
-        // ---------------------------------------------------------
-        // NO ACTIVE CALL
-        // ---------------------------------------------------------
-
         if (calls.isEmpty()) {
-            Ui.centeredText(root, "SensaCT Phone", 30f, true)
-
-            val empty = Ui.card(root)
-
-            Ui.centeredText(
-                empty,
-                "No live call",
-                28f,
-                true
-            )
-
-            Ui.notice(
-                empty,
-                "When a call arrives, the caller and large call controls will appear here."
-            )
-
-            Ui.patientButton(
-                root,
-                "Back to SensaCT home",
-                Ui.navy
-            ) {
-                startActivity(
-                    Intent(this, MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                )
-                finish()
-            }
-
+            returnHome()
             return
         }
 
+        val ringingCall = calls.firstOrNull { it.state == Call.STATE_RINGING }
+        val primary = ringingCall ?: calls.singleOrNull()?.takeIf { it.state == Call.STATE_ACTIVE }
+        root.removeAllViews()
 
-        // ---------------------------------------------------------
-        // LIVE CALL
-        // ---------------------------------------------------------
+        // Rebuild only on a change of call or phase. Audio updates must not
+        // move the End button or interrupt focus on the primary controls.
+        if (shownCall !== primary || shownState != primary?.state) {
+            shownCall = primary
+            shownState = primary?.state
+            fixedHeader.removeAllViews()
+            fixedHeader.visibility = if (primary == null) View.GONE else View.VISIBLE
+            muteButton = null
+            heading = primary?.let { addCallActions(fixedHeader, it) }
+            (root.parent as ScrollView).scrollTo(0, 0)
+        }
+        if (ringingCall != null || calls.none { it.state == Call.STATE_ACTIVE }) keypad?.dismiss()
+        if (primary != null) {
+            val caller = callerHeading(primary)
+            heading?.let {
+                if (it.text.toString() != caller.toString()) {
+                    it.text = caller
+                    (it.parent as ScrollView).scrollTo(0, 0)
+                }
+            }
+            muteButton?.let { updateMute(it) }
+        }
 
         calls.sortedBy { if (it === ringingCall) 0 else 1 }.forEach { call ->
 
@@ -153,8 +151,17 @@ class CallActivity : Activity() {
                     Ui.centeredText(root, hint, 17f, false, Ui.muted)
                     addContactPhoto(root, call)
                 } else {
-                    addRingingActions(Ui.card(root), call)
+                    addCallActions(Ui.card(root), call)
                 }
+                return@forEach
+            }
+
+            if (call === primary) {
+                addActiveOptions(root, call)
+                if (AppState.remoteEnabled) {
+                    Ui.centeredText(root, "Press switch to end call", 17f, false, Ui.muted)
+                }
+                addContactPhoto(root, call)
                 return@forEach
             }
 
@@ -185,59 +192,12 @@ class CallActivity : Activity() {
                 // -------------------------------------------------
 
                 Call.STATE_ACTIVE -> {
-
+                    // With multiple calls, keep actions next to their caller.
                     Ui.primaryButton(card, "End call", Ui.red) { CallController.end(call) }
-
-                    Ui.button(
-                        card,
-                        "Use phone speaker",
-                        Ui.teal
-                    ) {
-                        CallController.requestSpeaker(call)
-                    }
-
-
-                    Ui.button(
-                        card,
-                        if (AppState.muted)
-                            "Unmute microphone"
-                        else
-                            "Mute microphone"
-                    ) {
-                        CallController.mute()
-                    }
-
-
-                    Ui.button(
-                        card,
-                        "KEYPAD"
-                    ) {
-                        showDtmf(call)
-                    }
-
-
-                    if (
-                        call.details.can(
-                            Call.Details.CAPABILITY_HOLD
-                        )
-                    ) {
-
-                        Ui.button(
-                            card,
-                            "Hold call"
-                        ) {
-                            CallController.hold(call)
-                        }
-                    }
-
-
-                    Ui.instruction(
-                        card,
-                        "SensaCT switch",
-                        "Short press ends the call. A long press is ignored while the call is active."
-                    )
+                    updateMute(Ui.button(card, "Mute") { CallController.mute() })
+                    Ui.button(card, "Keypad") { showDtmf(call) }
+                    addActiveOptions(card, call)
                 }
-
 
                 // -------------------------------------------------
                 // HOLDING
@@ -328,66 +288,31 @@ class CallActivity : Activity() {
 
 
         // ---------------------------------------------------------
-        // SECONDARY STATUS INFORMATION AT BOTTOM
-        // ---------------------------------------------------------
-
-        // Keep diagnostics and navigation out of the ringing screen.
         if (ringingCall != null) return
-
-        val status = Ui.card(root)
-
-        Ui.text(
-            status,
-            "Call status",
-            20f,
-            true
-        )
-
-        val remoteText =
-            if (AppState.remoteEnabled)
-                "SensaCT call control ON"
-            else
-                "SensaCT call control OFF"
-
-        Ui.centeredText(
-            status,
-            remoteText,
-            18f,
-            true,
-            if (AppState.remoteEnabled)
-                Ui.teal
-            else
-                Ui.amber
-        )
-
-        Ui.centeredText(
-            status,
-            AppState.bleStatus,
-            16f,
-            false,
-            Ui.muted
-        )
-
-        Ui.centeredText(
-            status,
-            AppState.routeStatus,
-            18f,
-            true,
-            Ui.teal
-        )
-
-
-        Ui.button(
-            root,
-            "Back to SensaCT home"
-        ) {
-            startActivity(
-                Intent(this, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            )
-
-            finish()
+        if (calls.size > 1) {
+            Ui.centeredText(root, "Switch paused during multiple calls", 17f, false, Ui.muted)
         }
+        Ui.compactButton(root, "SensaCT home") { returnHome() }
+    }
+
+    private fun addActiveOptions(parent: LinearLayout, call: Call) {
+        if (CallController.service?.speakerConfirmed != true) {
+            Ui.button(parent, "Use phone speaker", Ui.teal) { CallController.requestSpeaker(call) }
+        } else if (call !== shownCall || resources.configuration.screenHeightDp < 480) {
+            Ui.centeredText(parent, "Speaker on", 17f, true, Ui.teal)
+        }
+        if (call.details.can(Call.Details.CAPABILITY_HOLD)) {
+            Ui.button(parent, "Hold call") { CallController.hold(call) }
+        }
+    }
+
+    private fun updateMute(button: Button) {
+        val label = if (AppState.muted) "Unmute" else "Mute"
+        if (button.contentDescription == "$label microphone") return
+        button.text = label
+        button.contentDescription = "$label microphone"
+        button.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        Ui.setButtonColor(button, if (AppState.muted) Ui.amber else Ui.navy)
     }
 
     private fun callerHeading(call: Call): CharSequence {
@@ -399,7 +324,11 @@ class CallActivity : Activity() {
             result.setSpan(ForegroundColorSpan(Ui.muted), start, result.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         if (resources.configuration.screenHeightDp >= 480) {
-            detail("Incoming call")
+            detail(when {
+                call.state == Call.STATE_RINGING -> "Incoming call"
+                CallController.service?.speakerConfirmed == true -> "Call active · Speaker on"
+                else -> "Call active"
+            })
             result.append('\n')
         }
         val label = CallController.callerLabel(call)
@@ -411,7 +340,7 @@ class CallActivity : Activity() {
         return result
     }
 
-    private fun addRingingActions(parent: LinearLayout, call: Call): TextView {
+    private fun addCallActions(parent: LinearLayout, call: Call): TextView {
         // Reserve the same space before and after Android resolves the contact.
         // Only the heading scrolls for long names or enlarged system text.
         val height = resources.configuration.screenHeightDp
@@ -434,22 +363,36 @@ class CallActivity : Activity() {
         val buttonHeight = if (horizontal) (height * 40 / 100).coerceIn(56, 164)
                            else (height * 23 / 100).coerceIn(108, 180)
 
-        fun action(title: String, color: Int, onTap: () -> Unit) {
-            Ui.primaryButton(actions, title, color, onTap).apply {
-                contentDescription = "$title incoming call"
-                val params = layoutParams as LinearLayout.LayoutParams
-                params.height = Ui.dp(context, buttonHeight)
-                params.topMargin = Ui.dp(context, if (horizontal) 8 else 12)
-                minHeight = params.height
-                setPadding(Ui.dp(context, 6), 0, Ui.dp(context, 6), 0)
-                maxLines = 1
-                setAutoSizeTextTypeUniformWithConfiguration(
-                    14, 34, 1, TypedValue.COMPLEX_UNIT_SP
-                )
+        val gap = if (horizontal) 8 else 12
+        if (call.state == Call.STATE_RINGING) {
+            Ui.largeAction(actions, "Answer", Ui.teal, buttonHeight, gap) {
+                CallController.answer(call)
+            }.contentDescription = "Answer incoming call"
+            Ui.largeAction(actions, "Decline", Ui.red, buttonHeight, gap) {
+                CallController.reject(call)
+            }.contentDescription = "Decline incoming call"
+        } else {
+            // Keep End call where Decline was. A second tap on Answer must
+            // never land on End call, including when the phone is rotated.
+            val stack = horizontal && buttonHeight >= 108
+            val tools = LinearLayout(this).apply {
+                orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            }
+            val slot = LinearLayout.LayoutParams(if (horizontal) 0 else -1, Ui.dp(this, buttonHeight))
+            if (horizontal) slot.weight = 1f
+            slot.topMargin = Ui.dp(this, gap)
+            actions.addView(tools, slot)
+            val toolHeight = if (stack) (buttonHeight - 10) / 2 else buttonHeight
+            muteButton = Ui.largeAction(tools, "Mute", Ui.navy, toolHeight, 0, 25) {
+                CallController.mute()
+            }
+            Ui.largeAction(tools, "Keypad", Ui.navy, toolHeight, if (stack) 10 else 0, 25) {
+                showDtmf(call)
+            }
+            Ui.largeAction(actions, "End call", Ui.red, buttonHeight, gap) {
+                CallController.end(call)
             }
         }
-        action("Answer", Ui.teal) { CallController.answer(call) }
-        action("Decline", Ui.red) { CallController.reject(call) }
         return heading
     }
 
